@@ -1,0 +1,386 @@
+
+/* ==========================================
+   PERSONAL PRODUCTIVITY AGENT
+   GLOBAL DESIGN SYSTEM
+========================================== */
+
+:root {
+    --primary: #10B981;
+    --primary-dark: #059669;
+    --primary-soft: #D1FAE5;
+
+    --background: #F5F7F8;
+    --surface: #FFFFFF;
+    --surface-secondary: #F8FAFC;
+
+    --text-primary: #17211F;
+    --text-secondary: #75817D;
+
+    --border: #E8EEEB;
+    --sidebar: #FFFFFF;
+
+    --danger: #EF4444;
+    --warning: #F59E0B;
+    --info: #3B82F6;
+
+    --card-bg: #FFFFFF;
+    --border-color: #E8EEEB;
+
+    --radius: 16px;
+    --shadow: 0 4px 20px rgba(15, 23, 42, 0.04);
+}
+
+
+/* ==========================================
+   GLOBAL STREAMLIT
+========================================== */
+
+.stApp {
+    background: var(--background);
+    color: var(--text-primary);
+    font-family: 'Inter', sans-serif;
+}
+
+[data-testid="stHeader"] {
+    background: transparent;
+}
+
+#MainMenu,
+footer {
+    visibility: hidden;
+}
+
+.block-container {
+    padding-top: 2rem;
+    padding-bottom: 3rem;
+    max-width: 1500px;
+}
+
+
+/* ==========================================
+   SIDEBAR
+========================================== */
+
+[data-testid="stSidebar"] {
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+}
+
+[data-testid="stSidebar"] > div:first-child {
+    padding: 1.5rem 1rem;
+}
+
+.brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 6px 26px 6px;
+}
+
+.brand-icon {
+    width: 42px;
+    height: 42px;
+    background: var(--primary);
+    border-radius: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    font-size: 23px;
+    font-weight: 800;
+    box-shadow: 0 5px 14px rgba(16, 185, 129, .2);
+}
+
+.brand-name {
+    font-size: 17px;
+    font-weight: 800;
+    color: var(--text-primary);
+    letter-spacing: -0.5px;
+}
+
+.brand-subtitle {
+    font-size: 10px;
+    color: var(--text-secondary);
+    margin-top: 3px;
+}
+
+
+/* ==========================================
+   SIDEBAR NAVIGATION
+========================================== */
+
+[data-testid="stSidebar"] [data-testid="stRadio"] label {
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-weight: 500;
+    transition: all .2s ease;
+}
+
+[data-testid="stSidebar"] [data-testid="stRadio"] label:hover {
+    background: var(--primary-soft);
+}
+
+[data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {
+    background: var(--primary-soft);
+    color: var(--primary-dark);
+    font-weight: 700;
+}
+
+
+/* ==========================================
+   HEADINGS
+========================================== */
+
+.page-heading {
+    font-size: 29px;
+    font-weight: 800;
+    letter-spacing: -1.2px;
+    color: var(--text-primary);
+    margin-bottom: 5px;
+}
+
+.page-subtitle {
+    color: var(--text-secondary);
+    font-size: 13px;
+    margin-bottom: 25px;
+}
+
+
+/* ==========================================
+   CARDS
+========================================== */
+
+.metric-card,
+.section-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 21px;
+    box-shadow: var(--shadow);
+}
+
+.metric-card {
+    min-height: 135px;
+    transition: transform .2s ease, box-shadow .2s ease;
+}
+
+.metric-card:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 9px 25px rgba(15, 23, 42, .07);
+}
+
+.metric-label {
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.metric-value {
+    font-size: 30px;
+    font-weight: 800;
+    color: var(--text-primary);
+    margin-top: 12px;
+    letter-spacing: -1px;
+}
+
+.metric-note {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-top: 6px;
+}
+
+
+/* ==========================================
+   TASK ITEMS
+========================================== */
+
+.task-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 13px 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.task-item:last-child {
+    border-bottom: none;
+}
+
+.task-title {
+    font-weight: 650;
+    font-size: 13px;
+    color: var(--text-primary);
+}
+
+.task-meta {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-top: 5px;
+}
+
+.priority {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 5px 9px;
+    border-radius: 20px;
+}
+
+.priority-high {
+    color: #B91C1C;
+    background: #FEE2E2;
+}
+
+.priority-medium {
+    color: #B45309;
+    background: #FEF3C7;
+}
+
+.priority-low {
+    color: #047857;
+    background: #D1FAE5;
+}
+
+.priority-critical {
+    color: #FFFFFF;
+    background: #DC2626;
+}
+
+
+/* ==========================================
+   BUTTONS
+========================================== */
+
+.stButton > button {
+    border-radius: 10px;
+    font-weight: 650;
+    min-height: 42px;
+    transition: all .2s ease;
+}
+
+.stButton > button[kind="primary"] {
+    background: var(--primary);
+    border: 1px solid var(--primary);
+    color: white;
+}
+
+.stButton > button[kind="primary"]:hover {
+    background: var(--primary-dark);
+    border-color: var(--primary-dark);
+    transform: translateY(-1px);
+}
+
+
+/* ==========================================
+   INPUTS
+========================================== */
+
+.stTextInput input,
+.stTextArea textarea,
+.stSelectbox div[data-baseweb="select"] {
+    border-radius: 10px;
+}
+
+
+/* ==========================================
+   DARK THEME
+========================================== */
+
+.stApp:has(#theme-controller[data-theme="dark"]) {
+    --background: #101816;
+    --surface: #19221F;
+    --surface-secondary: #202B27;
+
+    --text-primary: #F0F5F2;
+    --text-secondary: #A0ADA7;
+
+    --border: #2C3933;
+    --sidebar: #151E1A;
+
+    --primary-soft: #173C30;
+    --primary-dark: #34D399;
+
+    --card-bg: #19221F;
+    --border-color: #2C3933;
+}
+
+.stApp:has(#theme-controller[data-theme="dark"]) [data-testid="stSidebar"] {
+    background: var(--sidebar);
+}
+
+.stApp:has(#theme-controller[data-theme="dark"]) .metric-card,
+.stApp:has(#theme-controller[data-theme="dark"]) .section-card {
+    background: var(--surface);
+    border-color: var(--border);
+}
+
+.stApp:has(#theme-controller[data-theme="dark"]) .stTextInput input,
+.stApp:has(#theme-controller[data-theme="dark"]) .stTextArea textarea {
+    background: var(--surface-secondary);
+    color: var(--text-primary);
+    border-color: var(--border);
+}
+
+
+/* ==========================================
+   SETTINGS
+========================================== */
+
+.settings-card {
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 14px;
+    padding: 22px;
+    margin-bottom: 18px;
+    transition: all 0.2s ease;
+}
+
+.settings-card:hover {
+    border-color: var(--primary);
+    transform: translateY(-2px);
+}
+
+
+/* ==========================================
+   ANIMATIONS
+========================================== */
+
+@keyframes fadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.main .block-container {
+    animation: fadeIn .45s ease-out;
+}
+
+
+/* ==========================================
+   RESPONSIVENESS
+========================================== */
+
+@media (max-width: 768px) {
+    .page-heading {
+        font-size: 23px;
+    }
+
+    .metric-card {
+        padding: 15px;
+        min-height: 115px;
+    }
+
+    .metric-value {
+        font-size: 24px;
+    }
+
+    .block-container {
+        padding-top: 1rem;
+    }
+}
