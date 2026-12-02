@@ -1,0 +1,10 @@
+# ML datasets and generated models
+ml/datasets/*.csv
+ml/artifacts/*.joblib
+
+# Generated model evaluation
+ml/artifacts/*_metrics.json
+
+.env
+.env.*
+!.env.example

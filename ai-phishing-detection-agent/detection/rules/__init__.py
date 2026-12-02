@@ -1,0 +1,2 @@
+
+"""Specialised phishing detection rules."""

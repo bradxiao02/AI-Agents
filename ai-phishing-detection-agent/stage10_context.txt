@@ -1,0 +1,1099 @@
+
+"""Central analysis orchestrator for PhishShield AI."""
+
+import logging
+import math
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+from application.models import AnalysisRequest, AnalysisResult
+from application.indicator_extractor import extract_external_urls
+
+from detection import rule_engine
+from risk import risk_engine
+from threat_intel.manager import threat_intel_manager
+
+from ml.integration import MLAnalysisAdapter
+from ai.integration import AIExplanationAdapter
+
+
+logger = logging.getLogger(__name__)
+
+
+class AnalysisOrchestrator:
+    """Coordinate phishing detection, intelligence and assessment."""
+
+    def __init__(
+        self,
+        ml_analyzer=None,
+        explanation_generator=None,
+        rules=None,
+        risk_assessor=None,
+        intelligence_manager=None,
+        max_workers=4,
+    ):
+        if (
+            isinstance(max_workers, bool)
+            or not isinstance(max_workers, int)
+            or max_workers < 1
+        ):
+            raise ValueError("max_workers must be a positive integer.")
+
+        self.rules = rules if rules is not None else rule_engine
+
+        self.ml_analyzer = (
+            ml_analyzer if ml_analyzer is not None
+            else MLAnalysisAdapter()
+        )
+
+        self.explanation_generator = (
+            explanation_generator if explanation_generator is not None
+            else AIExplanationAdapter()
+        )
+
+        self.risk_assessor = (
+            risk_assessor if risk_assessor is not None
+            else risk_engine
+        )
+
+        self.intelligence_manager = (
+            intelligence_manager if intelligence_manager is not None
+            else threat_intel_manager
+        )
+
+        self.max_workers = min(max_workers, 8)
+
+    # ---------------------------------------------------------
+    # RULE-BASED DETECTION
+    # ---------------------------------------------------------
+
+    def _run_rules(self, content, analysis_type):
+        """Run the appropriate specialised rule detector."""
+
+        method_names = {
+            "email": "analyze_email",
+            "url": "analyze_url",
+            "message": "analyze_message",
+        }
+
+        try:
+            method_name = method_names.get(analysis_type)
+
+            if method_name is None:
+                raise ValueError("Unsupported analysis type.")
+
+            analyzer = getattr(self.rules, method_name)
+            result = analyzer(content)
+
+            if not isinstance(result, dict):
+                raise ValueError("Invalid rule engine response.")
+
+            if result.get("status") != "completed":
+                return {
+                    **result,
+                    "status": "failed",
+                    "findings": [],
+                }
+
+            findings = result.get("findings")
+
+            if not isinstance(findings, list):
+                raise ValueError("Rule engine returned invalid findings.")
+
+            return {
+                **result,
+                "findings": findings,
+            }
+
+        except Exception:
+            logger.exception("Rule-based analysis failed.")
+
+            return {
+                "status": "failed",
+                "findings": [],
+                "count": 0,
+                "error": "Rule-based analysis could not be completed.",
+            }
+
+    # ---------------------------------------------------------
+    # MACHINE LEARNING
+    # ---------------------------------------------------------
+
+    def _run_ml(self, content, analysis_type):
+        """Run the configured ML analysis adapter."""
+
+        if self.ml_analyzer is None:
+            return {
+                "status": "unavailable",
+                "prediction": None,
+                "phishing_probability": None,
+                "error": "ML analyzer is not configured.",
+            }
+
+        try:
+            result = self.ml_analyzer(content, analysis_type)
+
+            if not isinstance(result, dict):
+                raise ValueError("Invalid ML response.")
+
+            result = dict(result)
+            probability = result.get("phishing_probability")
+
+            if probability is not None:
+                if isinstance(probability, bool):
+                    raise ValueError("Invalid ML probability.")
+
+                probability = float(probability)
+
+                if (
+                    not math.isfinite(probability)
+                    or not 0 <= probability <= 1
+                ):
+                    raise ValueError(
+                        "ML probability must be between 0 and 1."
+                    )
+
+                result["phishing_probability"] = probability
+
+            return result
+
+        except Exception:
+            logger.exception("Machine learning analysis failed.")
+
+            return {
+                "status": "failed",
+                "engine": "ml_engine",
+                "prediction": None,
+                "phishing_probability": None,
+                "error": "ML analysis could not be completed.",
+            }
+
+    # ---------------------------------------------------------
+    # THREAT INTELLIGENCE
+    # ---------------------------------------------------------
+
+    def _run_threat_intelligence(self, content, analysis_type):
+        """Look up extracted URLs using configured providers."""
+
+        if not getattr(self.intelligence_manager, "enabled", False):
+            return None
+
+        try:
+            urls = extract_external_urls(content, analysis_type)
+
+            if not urls:
+                return None
+
+        except Exception:
+            logger.exception("External indicator extraction failed.")
+            return None
+
+        results = []
+
+        for url in urls:
+            try:
+                lookup = self.intelligence_manager.lookup(url, "url")
+
+                if not isinstance(lookup, dict):
+                    continue
+
+                lookup_status = lookup.get("status", "unknown")
+                provider_results = lookup.get("results", [])
+
+                if not isinstance(provider_results, list):
+                    continue
+
+                for item in provider_results:
+                    if isinstance(item, dict):
+                        result = dict(item)
+                        result["lookup_status"] = lookup_status
+                        results.append(result)
+
+            except Exception:
+                logger.exception("Threat intelligence lookup failed.")
+
+        return results
+
+    # ---------------------------------------------------------
+    # ENGINE AVAILABILITY
+    # ---------------------------------------------------------
+
+    def _engine_availability(
+        self,
+        rule_result,
+        ml_result,
+        intel_results,
+        ai_result,
+    ):
+        """Summarise engine availability and execution status."""
+
+        ml_status = ml_result.get("status", "unknown")
+
+        intel_enabled = getattr(
+            self.intelligence_manager,
+            "enabled",
+            False,
+        )
+
+        successful_intel = any(
+            item.get("source_status") in {"success", "not_found"}
+            for item in (intel_results or [])
+        )
+
+        if not intel_enabled:
+            intel_status = "disabled"
+        elif intel_results is None:
+            intel_status = "no_indicators"
+        elif successful_intel:
+            intel_status = "completed"
+        else:
+            intel_status = "unavailable"
+
+        return {
+            "rules": {
+                "available": rule_result.get("status") == "completed",
+                "status": rule_result.get("status"),
+            },
+            "machine_learning": {
+                "available": (
+                    ml_status == "completed"
+                    and ml_result.get("phishing_probability") is not None
+                ),
+                "status": ml_status,
+            },
+            "threat_intelligence": {
+                "available": successful_intel,
+                "enabled": intel_enabled,
+                "status": intel_status,
+            },
+            "ai_explanation": {
+                "available": ai_result.get("status") == "completed",
+                "status": ai_result.get("status"),
+            },
+        }
+
+    # ---------------------------------------------------------
+    # AI EXPLANATION
+    # ---------------------------------------------------------
+
+    def _generate_explanation(self, payload):
+        """Generate an evidence-grounded AI explanation."""
+
+        if self.explanation_generator is None:
+            return {
+                "status": "unavailable",
+                "summary": "AI explanation service is not configured.",
+            }
+
+        try:
+            result = self.explanation_generator(payload)
+
+            if hasattr(result, "model_dump"):
+                result = result.model_dump(mode="json")
+
+            if not isinstance(result, dict):
+                raise ValueError("Invalid AI explanation response.")
+
+            status = result.get("status", "failed")
+
+            if status not in {"completed", "unavailable", "failed"}:
+                status = "failed"
+
+            return {
+                **result,
+                "status": status,
+            }
+
+        except Exception:
+            logger.exception("AI explanation generation failed.")
+
+            return {
+                "status": "failed",
+                "engine": "ai_engine",
+                "summary": "AI explanation could not be generated.",
+                "explanation": (
+                    "Detection results remain available. "
+                    "The AI failure does not affect risk assessment."
+                ),
+            }
+
+    # ---------------------------------------------------------
+    # MAIN ANALYSIS WORKFLOW
+    # ---------------------------------------------------------
+
+    def analyze(self, analysis_type, content):
+        """Execute a complete phishing analysis workflow."""
+
+        request = AnalysisRequest(
+            analysis_type=analysis_type,
+            content=content,
+        )
+
+        started_at = datetime.now(timezone.utc)
+
+        # Run independent detection engines concurrently.
+        with ThreadPoolExecutor(
+            max_workers=self.max_workers
+        ) as executor:
+
+            rule_future = executor.submit(
+                self._run_rules,
+                request.content,
+                request.analysis_type,
+            )
+
+            ml_future = executor.submit(
+                self._run_ml,
+                request.content,
+                request.analysis_type,
+            )
+
+            intel_future = executor.submit(
+                self._run_threat_intelligence,
+                request.content,
+                request.analysis_type,
+            )
+
+            rule_result = rule_future.result()
+            ml_result = ml_future.result()
+            intelligence_results = intel_future.result()
+
+        # Never interpret failed rules as a clean result.
+        rules_available = rule_result.get("status") == "completed"
+
+        findings = (
+            rule_result.get("findings", [])
+            if rules_available
+            else None
+        )
+
+        usable_ml_result = (
+            ml_result
+            if (
+                ml_result.get("status") == "completed"
+                and ml_result.get("phishing_probability") is not None
+            )
+            else None
+        )
+
+        # Only usable intelligence results contribute to risk.
+        usable_intelligence = None
+
+        if intelligence_results is not None:
+            usable_intelligence = [
+                item
+                for item in intelligence_results
+                if item.get("source_status") in {"success", "not_found"}
+            ]
+
+            if not usable_intelligence:
+                usable_intelligence = None
+
+        # Calculate authoritative risk assessment.
+        try:
+            assessment = self.risk_assessor.assess(
+                findings=findings,
+                ml_result=usable_ml_result,
+                threat_intelligence=usable_intelligence,
+            )
+
+            if not isinstance(assessment, dict):
+                raise ValueError("Invalid risk assessment response.")
+
+        except Exception as exc:
+            logger.exception("Risk assessment failed.")
+            raise RuntimeError(
+                "Analysis could not produce a reliable risk assessment."
+            ) from exc
+
+        limitations = list(assessment.get("limitations", []))
+
+        if not rules_available:
+            limitations.append(
+                "Rule-based analysis did not complete successfully."
+            )
+
+        if ml_result.get("status") in {"failed", "unavailable"}:
+            limitations.append(
+                ml_result.get(
+                    "error",
+                    "Machine learning analysis was unavailable.",
+                )
+            )
+
+        if (
+            getattr(self.intelligence_manager, "enabled", False)
+            and intelligence_results is not None
+            and usable_intelligence is None
+        ):
+            limitations.append(
+                "External threat intelligence did not return usable results."
+            )
+
+        # AI explains existing evidence; it never changes the score.
+        explanation_payload = {
+            "analysis_type": request.analysis_type,
+            "findings": findings or [],
+            "ml_result": usable_ml_result,
+            "risk_assessment": assessment,
+            "threat_intelligence": intelligence_results or [],
+        }
+
+        ai_explanation = self._generate_explanation(
+            explanation_payload
+        )
+
+        if ai_explanation.get("status") != "completed":
+            limitations.append(
+                "AI-generated explanation was unavailable."
+            )
+
+        # Determine overall execution status.
+        if not rules_available:
+            status = "failed"
+        elif ml_result.get("status") in {"failed", "unavailable"}:
+            status = "partial"
+        else:
+            status = "completed"
+
+        completed_at = datetime.now(timezone.utc)
+
+        engine_status = self._engine_availability(
+            rule_result,
+            ml_result,
+            intelligence_results,
+            ai_explanation,
+        )
+
+        result = AnalysisResult(
+            analysis_type=request.analysis_type,
+            status=status,
+            risk_score=assessment["risk_score"],
+            classification=assessment["classification"],
+            findings=findings or [],
+            ml_result=ml_result,
+            threat_intelligence=intelligence_results or [],
+            score_breakdown=assessment["score_breakdown"],
+            engine_status=engine_status,
+            ai_explanation=ai_explanation,
+            limitations=list(dict.fromkeys(limitations)),
+            created_at=started_at,
+            completed_at=completed_at,
+        )
+
+        return result.model_dump(mode="json")
+
+
+# Reusable orchestrator instance.
+analysis_orchestrator = AnalysisOrchestrator()
+
+"""Database persistence service for PhishShield AI."""
+
+import ipaddress
+import json
+import logging
+import math
+
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from sqlalchemy.orm import Session
+
+from database.models import (
+    Analysis,
+    AnalysisEvent,
+    Finding,
+    Indicator,
+    Report,
+)
+
+from database.repositories.analyses import create_analysis
+from application.indicator_extractor import extract_indicators
+from reports import ReportGenerator
+
+
+logger = logging.getLogger(__name__)
+
+
+class PersistenceError(Exception):
+    """Raised when analysis persistence fails."""
+
+
+def to_dict(value):
+    """Convert supported analysis results into dictionaries."""
+
+    if hasattr(value, "model_dump"):
+        value = value.model_dump(mode="json")
+
+    if not isinstance(value, dict):
+        raise ValueError(
+            "Analysis result must be a dictionary or Pydantic model."
+        )
+
+    return value
+
+
+def serialize_evidence(value) -> str | None:
+    """Serialize evidence safely for database storage."""
+
+    if value is None:
+        return None
+
+    try:
+        return json.dumps(
+            value,
+            ensure_ascii=False,
+            allow_nan=False,
+            default=str,
+        )
+    except (TypeError, ValueError):
+        return json.dumps(
+            {"serialization_error": "Evidence could not be serialized."}
+        )
+
+
+def detect_indicator_type(value: str) -> str | None:
+    """Identify supported IOC types without network requests."""
+
+    if not isinstance(value, str):
+        return None
+
+    value = value.strip()
+
+    if not value or len(value) > 4096:
+        return None
+
+    try:
+        ipaddress.ip_address(value)
+        return "ip"
+    except ValueError:
+        pass
+
+    if value.lower().startswith(("http://", "https://")):
+        try:
+            parsed = urlsplit(value)
+
+            if parsed.hostname:
+                return "url"
+
+        except ValueError:
+            return None
+
+        return None
+
+    if "@" in value:
+        return "email"
+
+    try:
+        parsed = urlsplit("//" + value)
+        hostname = parsed.hostname
+
+        if hostname and "." in hostname:
+            return "domain"
+
+    except ValueError:
+        pass
+
+    return None
+
+
+class AnalysisPersistenceService:
+    """Persist analysis results, findings, indicators and reports."""
+
+    def __init__(self, report_generator=None):
+
+        self.report_generator = (
+            report_generator
+            if report_generator is not None
+            else ReportGenerator()
+        )
+
+    def persist(
+        self,
+        session: Session,
+        analysis_type: str,
+        submitted_content: str,
+        analysis_result,
+        generate_reports: bool = True,
+    ) -> dict:
+        """Persist an analysis and optionally generate reports."""
+
+        result = to_dict(analysis_result)
+
+        if analysis_type not in {"email", "url", "message"}:
+            raise ValueError("Unsupported analysis type.")
+
+        if (
+            not isinstance(submitted_content, str)
+            or not submitted_content.strip()
+        ):
+            raise ValueError("Submitted content cannot be empty.")
+
+        if not isinstance(generate_reports, bool):
+            raise ValueError("generate_reports must be a boolean.")
+
+        result_status = result.get("status", "completed")
+
+        if result_status not in {"completed", "partial", "failed"}:
+            raise ValueError("Invalid analysis result status.")
+
+        findings = result.get("findings", [])
+
+        if not isinstance(findings, list):
+            raise ValueError("Analysis findings must be a list.")
+
+        analysis = None
+        generated_reports = []
+
+        try:
+            # 1. Create the parent analysis record.
+            analysis = create_analysis(
+                session=session,
+                analysis_type=analysis_type,
+                submitted_content=submitted_content,
+            )
+
+            # 2. Persist the assessment.
+            risk_score = result.get("risk_score")
+
+            if risk_score is not None:
+
+                if isinstance(risk_score, bool):
+                    raise ValueError("Invalid risk score.")
+
+                risk_score = float(risk_score)
+
+                if (
+                    not math.isfinite(risk_score)
+                    or not 0 <= risk_score <= 100
+                ):
+                    raise ValueError(
+                        "Risk score must be between 0 and 100."
+                    )
+
+                analysis.risk_score = int(round(risk_score))
+
+            elif result_status != "failed":
+                raise ValueError(
+                    "A completed or partial analysis requires a risk score."
+                )
+
+            analysis.classification = str(
+                result.get("classification") or "Unknown"
+            )[:30]
+
+            analysis.status = (
+                "failed"
+                if result_status == "failed"
+                else "completed"
+            )
+
+            analysis.completed_at = datetime.now(timezone.utc)
+
+            # 3. Persist detection findings.
+            findings_saved = 0
+
+            for item in findings:
+
+                if not isinstance(item, dict):
+                    continue
+
+                severity = str(
+                    item.get("severity", "low")
+                ).lower()
+
+                if severity == "info":
+                    severity = "low"
+
+                if severity not in {
+                    "low",
+                    "medium",
+                    "high",
+                    "critical",
+                }:
+                    severity = "low"
+
+                confidence = item.get("confidence")
+
+                if confidence is not None:
+
+                    try:
+                        if isinstance(confidence, bool):
+                            raise ValueError()
+
+                        confidence = float(confidence)
+
+                        if (
+                            not math.isfinite(confidence)
+                            or not 0 <= confidence <= 1
+                        ):
+                            confidence = None
+
+                    except (TypeError, ValueError):
+                        confidence = None
+
+                session.add(
+                    Finding(
+                        analysis_id=analysis.id,
+                        engine=str(
+                            item.get("engine", "unknown")
+                        )[:30],
+                        indicator=str(
+                            item.get("indicator", "unknown")
+                        )[:100],
+                        description=str(
+                            item.get("description", "")
+                        )[:10000],
+                        severity=severity,
+                        confidence=confidence,
+                        evidence=serialize_evidence(
+                            item.get("evidence")
+                        ),
+                    )
+                )
+
+                findings_saved += 1
+
+            # 4. Collect indicators from submitted content,
+            # detection findings and threat intelligence.
+            indicator_candidates = []
+
+            # 4A. Extract indicators from submitted content.
+            extracted_indicators = extract_indicators(
+                submitted_content,
+                analysis_type,
+            )
+
+            for item in extracted_indicators:
+
+                if not isinstance(item, dict):
+                    continue
+
+                value = item.get("indicator_value")
+                normalized = item.get("normalized_value")
+                indicator_type = item.get("indicator_type")
+
+                if not isinstance(value, str) or not value.strip():
+                    continue
+
+                if (
+                    not isinstance(normalized, str)
+                    or not normalized.strip()
+                ):
+                    continue
+
+                indicator_candidates.append({
+                    "value": value,
+                    "normalized": normalized,
+                    "indicator_type": indicator_type,
+                    "source": str(
+                        item.get("source", "content_extraction")
+                    ),
+                    "suspicious": bool(
+                        item.get("is_suspicious", False)
+                    ),
+                })
+
+            # 4B. Collect indicators identified by findings.
+            for item in findings:
+
+                if not isinstance(item, dict):
+                    continue
+
+                value = item.get("indicator_value")
+
+                if isinstance(value, str) and value.strip():
+
+                    indicator_candidates.append({
+                        "value": value,
+                        "source": str(
+                            item.get("engine", "detection")
+                        ),
+                        "suspicious": True,
+                        "normalized": item.get("normalized_value"),
+                    })
+
+            # 4C. Collect threat intelligence indicators.
+            intelligence = result.get("threat_intelligence") or []
+
+            if isinstance(intelligence, dict):
+                intel_results = intelligence.get("results", [])
+
+            elif isinstance(intelligence, list):
+                intel_results = intelligence
+
+            else:
+                intel_results = []
+
+            if not isinstance(intel_results, list):
+                intel_results = []
+
+            for item in intel_results:
+
+                if not isinstance(item, dict):
+                    continue
+
+                value = item.get("indicator_value")
+
+                if not isinstance(value, str) or not value.strip():
+                    continue
+
+                reputation = str(
+                    item.get("reputation", "unknown")
+                ).lower()
+
+                indicator_candidates.append({
+                    "value": value,
+                    "source": str(
+                        item.get("provider", "threat_intelligence")
+                    ),
+                    "suspicious": reputation in {
+                        "malicious",
+                        "phishing",
+                        "suspicious",
+                    },
+                    "normalized": value,
+                })
+
+            # 5. Save unique indicators.
+            saved_indicators = set()
+            indicators_saved = 0
+
+            allowed_indicator_types = {
+                "url",
+                "domain",
+                "ip",
+                "email",
+                "hash",
+            }
+
+            for candidate in indicator_candidates:
+
+                value = candidate["value"].strip()
+
+                indicator_type = candidate.get("indicator_type")
+
+                if indicator_type not in allowed_indicator_types:
+                    indicator_type = detect_indicator_type(value)
+
+                if indicator_type not in allowed_indicator_types:
+                    continue
+
+                normalized = str(
+                    candidate.get("normalized") or value
+                ).strip()
+
+                if not normalized:
+                    normalized = value
+
+                unique_key = (
+                    indicator_type,
+                    normalized.lower(),
+                )
+
+                if unique_key in saved_indicators:
+                    continue
+
+                saved_indicators.add(unique_key)
+
+                session.add(
+                    Indicator(
+                        analysis_id=analysis.id,
+                        indicator_type=indicator_type,
+                        indicator_value=value,
+                        normalized_value=normalized,
+                        source=str(candidate["source"])[:50],
+                        is_suspicious=bool(candidate["suspicious"]),
+                    )
+                )
+
+                indicators_saved += 1
+
+            # 6. Record persistence events.
+            session.add_all([
+                AnalysisEvent(
+                    analysis_id=analysis.id,
+                    event_type="analysis_completed",
+                    event_description=(
+                        f"Analysis finished with result status "
+                        f"{result_status}, risk score "
+                        f"{analysis.risk_score}, classification "
+                        f"{analysis.classification}."
+                    ),
+                    component="analysis_persistence",
+                ),
+                AnalysisEvent(
+                    analysis_id=analysis.id,
+                    event_type="findings_saved",
+                    event_description=(
+                        f"{findings_saved} detection findings saved."
+                    ),
+                    component="analysis_persistence",
+                ),
+                AnalysisEvent(
+                    analysis_id=analysis.id,
+                    event_type="indicators_saved",
+                    event_description=(
+                        f"{indicators_saved} unique indicators saved."
+                    ),
+                    component="analysis_persistence",
+                ),
+            ])
+
+            session.flush()
+
+            # 7. Generate reports.
+            if generate_reports:
+
+                report_result = {
+                    **result,
+                    "orchestrator_analysis_id": result.get("analysis_id"),
+                    "analysis_id": analysis.id,
+                    "analysis_uuid": analysis.analysis_uuid,
+                    "created_at": (
+                        analysis.created_at.isoformat()
+                        if analysis.created_at else None
+                    ),
+                    "completed_at": (
+                        analysis.completed_at.isoformat()
+                        if analysis.completed_at else None
+                    ),
+                }
+
+                report_output = self.report_generator.generate_all(
+                    report_result
+                )
+
+                if not isinstance(report_output, dict):
+                    raise ValueError(
+                        "Invalid report generator response."
+                    )
+
+                generated_reports = report_output.get("reports", [])
+
+                if not isinstance(generated_reports, list):
+                    raise ValueError(
+                        "Invalid generated reports collection."
+                    )
+
+                # 8. Register successfully generated reports.
+                for report_data in generated_reports:
+
+                    if not isinstance(report_data, dict):
+                        continue
+
+                    if report_data.get("status") != "generated":
+                        continue
+
+                    report_type = report_data.get("report_type")
+                    file_path = report_data.get("file_path")
+
+                    if report_type not in {"pdf", "json"}:
+                        raise ValueError("Unsupported report type.")
+
+                    if not isinstance(file_path, str) or not file_path:
+                        raise ValueError("Invalid report file path.")
+
+                    session.add(
+                        Report(
+                            analysis_id=analysis.id,
+                            report_type=report_type,
+                            file_path=file_path,
+                            status="generated",
+                        )
+                    )
+
+                session.add(
+                    AnalysisEvent(
+                        analysis_id=analysis.id,
+                        event_type="reports_generated",
+                        event_description=(
+                            "Report generation completed."
+                        ),
+                        component="report_generator",
+                    )
+                )
+
+            # 9. Commit database changes.
+            session.commit()
+            session.refresh(analysis)
+
+            return {
+                "success": True,
+                "analysis_id": analysis.id,
+                "analysis_uuid": analysis.analysis_uuid,
+                "status": analysis.status,
+                "result_status": result_status,
+                "risk_score": analysis.risk_score,
+                "classification": analysis.classification,
+                "findings_saved": findings_saved,
+                "indicators_saved": indicators_saved,
+                "reports": generated_reports,
+            }
+
+        except Exception as exc:
+
+            session.rollback()
+
+            logger.exception("Analysis persistence failed.")
+
+            # Remove files generated during the failed operation.
+            for report_data in generated_reports:
+
+                if not isinstance(report_data, dict):
+                    continue
+
+                file_path = report_data.get("file_path")
+
+                if file_path:
+                    try:
+                        Path(file_path).unlink(missing_ok=True)
+                    except (OSError, TypeError, ValueError):
+                        logger.warning(
+                            "Could not remove an orphaned report file."
+                        )
+
+            # create_analysis commits the parent record separately.
+            if analysis is not None:
+
+                try:
+                    failed_analysis = session.get(
+                        Analysis,
+                        analysis.id,
+                    )
+
+                    if failed_analysis is not None:
+
+                        failed_analysis.status = "failed"
+                        failed_analysis.completed_at = (
+                            datetime.now(timezone.utc)
+                        )
+
+                        session.add(
+                            AnalysisEvent(
+                                analysis_id=analysis.id,
+                                event_type="persistence_failed",
+                                event_description=(
+                                    "Analysis persistence failed."
+                                ),
+                                component="analysis_persistence",
+                            )
+                        )
+
+                        session.commit()
+
+                except Exception:
+                    session.rollback()
+
+                    logger.exception(
+                        "Could not record persistence failure."
+                    )
+
+            raise PersistenceError(
+                "Unable to save the analysis and related records."
+            ) from exc
+
+
+analysis_persistence = AnalysisPersistenceService()
